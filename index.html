@@ -156,8 +156,15 @@ function toast(msg){const t=$('toast');t.textContent=msg;t.classList.remove('hid
 
 /* ================= Constantes y mapa ================= */
 const PREFIX='sospechosos-v1-';
-const PEER_OPTS={debug:0,config:{iceServers:[
-  {urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},{urls:'stun:global.stun.twilio.com:3478'}]}};
+// --- Servidor TURN (opcional, gratis): ayuda a conectar jugadores en redes distintas. Ver README. ---
+// Pega aquí la URL de credenciales de tu cuenta gratuita de Metered, por ejemplo:
+// 'https://TU-APP.metered.live/api/v1/turn/credentials?apiKey=TU_API_KEY'
+const TURN_API_URL='https://sospechosos.metered.live/api/v1/turn/credentials?apiKey=c4d1e1bf3226611e9366c6d32e20fa14179f';
+let ICE=[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},{urls:'stun:global.stun.twilio.com:3478'}];
+async function loadIce(){
+  if(!TURN_API_URL)return;
+  try{const r=await fetch(TURN_API_URL);const j=await r.json();if(Array.isArray(j))ICE=ICE.concat(j)}catch(e){console.warn('TURN no disponible',e)}}
+const peerOpts=()=>({debug:0,config:{iceServers:ICE}});
 const COLORS=['#e63946','#4dabf7','#2ecc71','#f1c40f','#e67e22','#9b59b6','#ec7ba5','#ecf0f1','#5c7080','#1abc9c'];
 const SPEED=210,R=16,KILL_RANGE=95,REPORT_RANGE=120,USE_RANGE=85,TASKS_PER=4,KILL_CD=20,MAX_PLAYERS=10;
 const BUTTON={x:1000,y:275};
@@ -207,9 +214,10 @@ function sendTo(id,msg){
 function sendAll(msg){for(const id of H.players.keys())sendTo(id,msg)}
 function lobbyBroadcast(){sendAll({t:'lobby',players:roster(),imps:H.imps,code:H.code})}
 
-function createRoom(name){
+async function createRoom(name){
+  await loadIce();
   const code=genCode();
-  const p=new Peer(PREFIX+code,PEER_OPTS);peer=p;
+  const p=new Peer(PREFIX+code,peerOpts());peer=p;
   const to=setTimeout(()=>fatal('No se pudo contactar con el servidor de señalización. Revisa tu conexión.'),12000);
   p.on('open',()=>{
     clearTimeout(to);
@@ -221,6 +229,7 @@ function createRoom(name){
     if(e.type==='unavailable-id'){p.destroy();createRoom(name)}
     else if(!H)fatal('Error de red: '+e.type);
     else toast('Aviso de red: '+e.type)});
+  p.on('disconnected',()=>{try{p.reconnect()}catch(e){}});
   p.on('connection',conn=>{
     conn.on('data',d=>hostData(conn,d));
     conn.on('close',()=>hostLeave(conn));
@@ -370,17 +379,26 @@ function sendToHost(msg){
   if(C.isHost)hostHandle(0,JSON.parse(JSON.stringify(msg)));
   else if(hostConn&&hostConn.open){try{hostConn.send(msg)}catch(e){}}}
 
-function joinRoom(name,code){
-  peer=new Peer(PEER_OPTS);
-  const to=setTimeout(()=>fatal('No se pudo conectar. Revisa el código o que el anfitrión siga con la pestaña abierta.'),15000);
+async function joinRoom(name,code){
+  await loadIce();
+  peer=new Peer(peerOpts());
+  let opened=false,linked=false;
+  const to=setTimeout(()=>fatal(!opened
+    ?'No se pudo contactar el servidor de señalización (PeerJS). Revisa tu internet, o si un bloqueador de anuncios/VPN lo bloquea.'
+    :(linked?'Conectado, pero el anfitrión no respondió.':'Se encontró el servidor, pero no se logró la conexión directa con el anfitrión (las redes de ambos son incompatibles). Prueba con el mismo Wi‑Fi o configura el servidor TURN gratis (ver README).')),20000);
   peer.on('open',()=>{
+    opened=true;
     hostConn=peer.connect(PREFIX+code,{reliable:true,serialization:'json'});
-    hostConn.on('open',()=>{clearTimeout(to);C=newClient(false);C.code=code;hostConn.send({t:'join',name})});
+    hostConn.on('open',()=>{linked=true;clearTimeout(to);C=newClient(false);C.code=code;hostConn.send({t:'join',name})});
     hostConn.on('data',clientData);
     hostConn.on('close',()=>{if(C)fatal('Se perdió la conexión con el anfitrión')});
     hostConn.on('error',()=>{});
+    const watch=setInterval(()=>{const pc=hostConn&&hostConn.peerConnection;if(!pc||linked){if(linked)clearInterval(watch);return}
+      if(pc.iceConnectionState==='failed'){clearInterval(watch);clearTimeout(to);
+        fatal('La conexión directa con el anfitrión falló (redes incompatibles). Prueba con el mismo Wi‑Fi o configura el servidor TURN gratis (ver README).')}},500);
   });
-  peer.on('error',e=>{clearTimeout(to);fatal(e.type==='peer-unavailable'?'Sala no encontrada. Revisa el código.':'Error de red: '+e.type)});
+  peer.on('disconnected',()=>{if(!opened)return;try{peer.reconnect()}catch(e){}});
+  peer.on('error',e=>{clearTimeout(to);fatal(e.type==='peer-unavailable'?'Sala no encontrada. Revisa el código (el anfitrión debe haber creado la sala y seguir con la pestaña abierta).':'Error de red: '+e.type)});
 }
 function fatal(msg){
   try{if(worker)worker.terminate()}catch(e){}
