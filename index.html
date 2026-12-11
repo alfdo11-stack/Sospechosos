@@ -84,6 +84,7 @@ button.red{background:#e63946}
   <button id="bCreate">Crear sala</button>
   <div class="row"><input id="code" maxlength="4" placeholder="CÓDIGO" style="width:130px;text-transform:uppercase"><button id="bJoin" class="alt">Unirse</button></div>
   <div id="menuErr" class="err"></div>
+  <div id="turnSt" class="help">TURN: comprobando…</div>
   <p class="help">Controles: <b>WASD / flechas</b> para moverte · <b>E</b> o <b>Espacio</b> usar · <b>Q</b> matar (impostor) · <b>R</b> reportar cuerpo.<br>En celular: arrastra el dedo en la parte izquierda para moverte y usa los botones.</p>
 </div>
 
@@ -161,10 +162,19 @@ const PREFIX='sospechosos-v1-';
 // 'https://TU-APP.metered.live/api/v1/turn/credentials?apiKey=TU_API_KEY'
 const TURN_API_URL='https://sospechosos.metered.live/api/v1/turn/credentials?apiKey=c4d1e1bf3226611e9366c6d32e20fa14179f';
 let ICE=[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},{urls:'stun:global.stun.twilio.com:3478'}];
-async function loadIce(){
-  if(!TURN_API_URL)return;
-  try{const r=await fetch(TURN_API_URL);const j=await r.json();if(Array.isArray(j))ICE=ICE.concat(j)}catch(e){console.warn('TURN no disponible',e)}}
-const peerOpts=()=>({debug:0,config:{iceServers:ICE}});
+let TURN_ST='TURN: comprobando…',icePromise=null;
+function setTurnSt(t){TURN_ST=t;const e=document.getElementById('turnSt');if(e)e.textContent=t}
+function loadIce(){
+  if(icePromise)return icePromise;
+  icePromise=(async()=>{
+    if(!TURN_API_URL||TURN_API_URL.indexOf('TU_')>=0||TURN_API_URL.indexOf('YOUR_')>=0){setTurnSt('TURN: ✖ no configurado (TURN_API_URL vacío o con valores de ejemplo)');return}
+    try{const r=await fetch(TURN_API_URL);const j=await r.json();
+      if(Array.isArray(j)&&j.length){ICE=ICE.concat(j);setTurnSt('TURN: ✔ activo ('+j.length+' servidores)')}
+      else setTurnSt('TURN: ✖ respuesta inválida: '+JSON.stringify(j).slice(0,80))}
+    catch(e){setTurnSt('TURN: ✖ no se pudo cargar ('+e.message+')');console.warn('TURN no disponible',e)}})();
+  return icePromise}
+const FORCE_RELAY=/[?&]relay/.test(location.search);
+const peerOpts=()=>({debug:0,config:Object.assign({iceServers:ICE},FORCE_RELAY?{iceTransportPolicy:'relay'}:{})});
 const COLORS=['#e63946','#4dabf7','#2ecc71','#f1c40f','#e67e22','#9b59b6','#ec7ba5','#ecf0f1','#5c7080','#1abc9c'];
 const SPEED=210,R=16,KILL_RANGE=95,REPORT_RANGE=120,USE_RANGE=85,TASKS_PER=4,KILL_CD=20,MAX_PLAYERS=10;
 const BUTTON={x:1000,y:275};
@@ -385,7 +395,7 @@ async function joinRoom(name,code){
   let opened=false,linked=false;
   const to=setTimeout(()=>fatal(!opened
     ?'No se pudo contactar el servidor de señalización (PeerJS). Revisa tu internet, o si un bloqueador de anuncios/VPN lo bloquea.'
-    :(linked?'Conectado, pero el anfitrión no respondió.':'Se encontró el servidor, pero no se logró la conexión directa con el anfitrión (las redes de ambos son incompatibles). Prueba con el mismo Wi‑Fi o configura el servidor TURN gratis (ver README).')),20000);
+    :(linked?'Conectado, pero el anfitrión no respondió.':'Se encontró el servidor, pero no se logró la conexión directa con el anfitrión (las redes de ambos son incompatibles). Prueba con el mismo Wi‑Fi o configura el servidor TURN gratis (ver README). '+TURN_ST)),20000);
   peer.on('open',()=>{
     opened=true;
     hostConn=peer.connect(PREFIX+code,{reliable:true,serialization:'json'});
@@ -395,7 +405,7 @@ async function joinRoom(name,code){
     hostConn.on('error',()=>{});
     const watch=setInterval(()=>{const pc=hostConn&&hostConn.peerConnection;if(!pc||linked){if(linked)clearInterval(watch);return}
       if(pc.iceConnectionState==='failed'){clearInterval(watch);clearTimeout(to);
-        fatal('La conexión directa con el anfitrión falló (redes incompatibles). Prueba con el mismo Wi‑Fi o configura el servidor TURN gratis (ver README).')}},500);
+        fatal('La conexión directa con el anfitrión falló (redes incompatibles). Prueba con el mismo Wi‑Fi o configura el servidor TURN gratis (ver README). '+TURN_ST)}},500);
   });
   peer.on('disconnected',()=>{if(!opened)return;try{peer.reconnect()}catch(e){}});
   peer.on('error',e=>{clearTimeout(to);fatal(e.type==='peer-unavailable'?'Sala no encontrada. Revisa el código (el anfitrión debe haber creado la sala y seguir con la pestaña abierta).':'Error de red: '+e.type)});
@@ -749,6 +759,7 @@ $('bJoin').onclick=()=>{
   const c=$('code').value.trim().toUpperCase();
   if(c.length!==4){$('menuErr').textContent='El código tiene 4 letras.';return}
   $('menuErr').textContent='Conectando…';joinRoom(myName(),c)};
+loadIce();
 try{$('name').value=localStorage.getItem('sosp-name')||''}catch(e){}
 if(location.hash.length>=5)$('code').value=location.hash.slice(1,5).toUpperCase();
 window.__dbg={get C(){return C},get H(){return H}};
